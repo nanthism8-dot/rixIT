@@ -1,0 +1,258 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Parking Slot Booking System</title>
+  <style>
+    body { font-family: Arial, sans-serif; background: #f9f9f9; padding: 20px; text-align: center; }
+    h1 { color: #333; margin-bottom: 10px; }
+    nav { margin: 20px 0; }
+    nav button { padding: 8px 16px; margin: 5px; border: none; border-radius: 6px; background: #007bff; color: white; cursor: pointer; }
+    nav button.active { background: #0056b3; }
+    .section { display: none; }
+    .section.active { display: block; }
+    .slot-container { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 15px; max-width: 1000px; margin: auto; }
+    .slot-card { background: white; padding: 15px; border-radius: 12px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); border-left: 8px solid #28a745; }
+    .slot-card.occupied { border-left-color: #dc3545; }
+    .slot-card button { padding: 5px 10px; margin-top: 5px; border: none; border-radius: 5px; cursor: pointer; }
+    .slot-card button:disabled { background: #ccc; cursor: not-allowed; }
+    .legend { margin: 20px 0; font-weight: bold; }
+    .slot-box { display: inline-block; width: 20px; height: 20px; margin-right: 5px; border-radius: 3px; }
+    .available-box { background: #28a745; }
+    .occupied-box { background: #dc3545; }
+    table { border-collapse: collapse; width: 100%; margin-top: 10px; background: white; }
+    th, td { border: 1px solid #ccc; padding: 8px; text-align: center; }
+    th { background: #28a745; color: white; }
+    .total { margin-top: 15px; font-size: 18px; font-weight: bold; }
+    input[type="text"] { padding: 5px; width: 90%; margin-bottom: 10px; border-radius: 4px; border: 1px solid #ccc; }
+    .download-btn { margin-top: 5px; padding: 5px 10px; background: #007bff; color: white; border: none; border-radius: 5px; cursor: pointer; }
+    .download-btn:hover { background: #0056b3; }
+    #reminderBox { margin-top: 20px; padding: 10px; border: 2px dashed red; background: #ffe6e6; display: none; }
+  </style>
+</head>
+<body>
+  <div id="liveClock" style="font-size:18px;"></div>
+  <h1>🚗 Parking Slot Booking System</h1>
+
+  <nav>
+    <button class="tabBtn active" onclick="showSection('bookingSection', this)">Booking</button>
+    <button class="tabBtn" onclick="showSection('adminSection', this)">Admin Panel</button>
+    <button class="tabBtn" onclick="showSection('historySection', this)">Parking History</button>
+  </nav>
+
+  <!-- Booking Section -->
+  <div id="bookingSection" class="section active">
+    <div class="slot-container" id="slotContainer"></div>
+    <p class="legend">
+      <span class="slot-box available-box"></span> Available
+      <span class="slot-box occupied-box"></span> Occupied
+    </p>
+  </div>
+
+  <!-- Admin Section -->
+  <div id="adminSection" class="section">
+    <h2>Currently Parked Vehicles</h2>
+    <table id="adminTable">
+      <tr><th>Slot</th><th>Vehicle No.</th><th>Entry Time</th></tr>
+    </table>
+    <div class="total" id="totalEarnings">Total Earnings Today: ₹0</div>
+    <div id="reminderBox"></div>
+  </div>
+
+  <!-- History Section -->
+  <div id="historySection" class="section">
+    <h2>Parking History</h2>
+    <button class="download-btn" onclick="downloadHistoryCSV()">⬇ Download History (CSV)</button>
+    <table id="historyTable">
+      <tr><th>Slot</th><th>Vehicle No.</th><th>Entry</th><th>Exit</th><th>Duration</th><th>Fee</th></tr>
+    </table>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/qrcode/build/qrcode.min.js"></script>
+  <script>
+    const totalSlots = 12;
+    let slots = [];
+
+    function showSection(id, btn) {
+      document.querySelectorAll('.section').forEach(s => s.classList.remove('active'));
+      document.querySelectorAll('.tabBtn').forEach(b => b.classList.remove('active'));
+      document.getElementById(id).classList.add('active');
+      btn.classList.add('active');
+      if (id === "adminSection") loadAdmin();
+      if (id === "historySection") loadHistory();
+    }
+
+    function getTimeNow() { return new Date(); }
+    function formatDuration(ms) {
+      const mins = Math.floor(ms / 60000), hours = Math.floor(mins / 60), remainingMins = mins % 60;
+      return hours > 0 ? `${hours} hr ${remainingMins} min` : `${remainingMins} min`;
+    }
+
+    function saveSlots() {
+      localStorage.setItem('parkingSlots', JSON.stringify(slots.map(s => ({
+        id: s.id, occupied: s.occupied, entryTimestamp: s.entryTimestamp, vehicleNo: s.vehicleNo
+      }))));
+    }
+
+    function loadSlots() {
+      const saved = localStorage.getItem('parkingSlots');
+      if (saved) return JSON.parse(saved).map(s => ({ ...s, entryTimestamp: s.entryTimestamp ? new Date(s.entryTimestamp) : null }));
+      return Array.from({ length: totalSlots }, (_, i) => ({ id: i+1, occupied: false, entryTimestamp: null, vehicleNo: "" }));
+    }
+
+    function createSlots() {
+      const container = document.getElementById('slotContainer');
+      const savedSlots = loadSlots();
+      savedSlots.forEach((s, i) => {
+        const slotDiv = document.createElement('div');
+        slotDiv.className = 'slot-card' + (s.occupied ? ' occupied' : '');
+        slotDiv.innerHTML = `
+          <h2>Slot ${s.id}</h2>
+          <input type="text" placeholder="Vehicle No." id="vehicle-${i}" value="${s.vehicleNo}">
+          <p id="status-${i}">${s.occupied ? 'Status: Occupied' : 'Status: Available'}</p>
+          <p id="entry-${i}">${s.entryTimestamp ? 'Entry Time: ' + new Date(s.entryTimestamp).toLocaleTimeString() : ''}</p>
+          <p id="duration-${i}"></p>
+          <button id="book-${i}" ${s.occupied ? 'disabled' : ''} onclick="bookSlot(${i})">Book</button>
+          <button id="free-${i}" ${!s.occupied ? 'disabled' : ''} onclick="freeSlot(${i})" style="background:#dc3545; color:white;">Free</button>
+          <canvas id="qr-${i}" style="margin-top:10px; display:${s.occupied ? 'block' : 'none'};"></canvas>
+          <button id="download-${i}" class="download-btn" onclick="downloadQR(${i})" style="display:${s.occupied ? 'inline-block' : 'none'};">⬇ Download Ticket</button>
+        `;
+        container.appendChild(slotDiv);
+        slots.push({ ...s, element: slotDiv });
+        if (s.occupied && s.entryTimestamp) generateQR(i);
+      });
+    }
+
+    function generateQR(i) {
+      const slot = slots[i];
+      const text = `Parking Ticket\nSlot: ${slot.id}\nVehicle: ${slot.vehicleNo}\nEntry: ${slot.entryTimestamp.toLocaleString()}`;
+      const canvas = document.getElementById(`qr-${i}`);
+      QRCode.toCanvas(canvas, text, { width: 128 }, function (err) {
+        if (err) console.error(err);
+      });
+    }
+
+    function bookSlot(i) {
+      const slot = slots[i], vehicle = document.getElementById(`vehicle-${i}`).value.trim();
+      if (!vehicle) return alert("Please enter vehicle number.");
+      slot.vehicleNo = vehicle;
+      slot.occupied = true;
+      slot.entryTimestamp = getTimeNow();
+      document.getElementById(`status-${i}`).innerText = "Status: Occupied";
+      document.getElementById(`entry-${i}`).innerText = "Entry Time: " + slot.entryTimestamp.toLocaleTimeString();
+      document.getElementById(`book-${i}`).disabled = true;
+      document.getElementById(`free-${i}`).disabled = false;
+      slot.element.classList.add('occupied');
+      generateQR(i);
+      document.getElementById(`qr-${i}`).style.display = "block";
+      document.getElementById(`download-${i}`).style.display = "inline-block";
+      saveSlots();
+    }
+
+    function freeSlot(i) {
+      const slot = slots[i], exit = new Date();
+      if (slot.entryTimestamp) {
+        const durationMs = exit - slot.entryTimestamp, duration = formatDuration(durationMs), fee = Math.ceil(durationMs / (60*60*1000)) * 20;
+        alert(`Slot ${slot.id} freed.\nVehicle: ${slot.vehicleNo}\nDuration: ${duration}\nFee: ₹${fee}`);
+        const history = JSON.parse(localStorage.getItem("bookingHistory") || "[]");
+        history.push({ slotId: slot.id, vehicleNo: slot.vehicleNo, entryTime: slot.entryTimestamp.toLocaleString(), exitTime: exit.toLocaleString(), duration, fee: `₹${fee}` });
+        localStorage.setItem("bookingHistory", JSON.stringify(history));
+      }
+      slot.occupied = false;
+      slot.vehicleNo = "";
+      slot.entryTimestamp = null;
+      document.getElementById(`status-${i}`).innerText = "Status: Available";
+      document.getElementById(`entry-${i}`).innerText = "";
+      document.getElementById(`book-${i}`).disabled = false;
+      document.getElementById(`free-${i}`).disabled = true;
+      slot.element.classList.remove('occupied');
+      document.getElementById(`vehicle-${i}`).value = "";
+      document.getElementById(`qr-${i}`).style.display = "none";
+      document.getElementById(`download-${i}`).style.display = "none";
+      saveSlots();
+    }
+
+    function downloadQR(i) {
+      const canvas = document.getElementById(`qr-${i}`);
+      const link = document.createElement('a');
+      link.href = canvas.toDataURL("image/png");
+      link.download = `Parking_Ticket_Slot${slots[i].id}_${slots[i].vehicleNo}.png`;
+      link.click();
+    }
+
+    function updateDurations() {
+      const now = new Date();
+      slots.forEach((s, i) => {
+        if (s.occupied && s.entryTimestamp) {
+          document.getElementById(`duration-${i}`).innerText = 'Parked for: ' + formatDuration(now - s.entryTimestamp);
+        }
+      });
+      checkReminders();
+    }
+
+    function loadAdmin() {
+      const table = document.getElementById("adminTable");
+      table.innerHTML = "<tr><th>Slot</th><th>Vehicle No.</th><th>Entry Time</th></tr>";
+      slots.filter(s => s.occupied).forEach(s => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td>${s.id}</td><td>${s.vehicleNo}</td><td>${s.entryTimestamp.toLocaleTimeString()}</td>`;
+        table.appendChild(tr);
+      });
+      const today = new Date().toLocaleDateString();
+      const history = JSON.parse(localStorage.getItem("bookingHistory") || "[]");
+      const total = history.filter(h => new Date(h.exitTime).toLocaleDateString() === today)
+                           .reduce((sum, h) => sum + parseInt(h.fee.replace('₹','')), 0);
+      document.getElementById("totalEarnings").innerText = `Total Earnings Today: ₹${total}`;
+      checkReminders();
+    }
+
+    function checkReminders() {
+      const reminderBox = document.getElementById("reminderBox");
+      const now = new Date();
+      const longParked = slots.filter(s => s.occupied && (now - s.entryTimestamp) > 3*60*60*1000);
+      if (longParked.length > 0) {
+        reminderBox.style.display = "block";
+        reminderBox.innerHTML = "<b>⚠ Reminder:</b><br>" + longParked.map(s => `Slot ${s.id} (${s.vehicleNo}) has been parked more than 3 hours!`).join("<br>");
+      } else {
+        reminderBox.style.display = "none";
+      }
+    }
+
+    function loadHistory() {
+      const table = document.getElementById("historyTable");
+      table.innerHTML = "<tr><th>Slot</th><th>Vehicle No.</th><th>Entry</th><th>Exit</th><th>Duration</th><th>Fee</th></tr>";
+      const history = JSON.parse(localStorage.getItem("bookingHistory") || "[]");
+      history.forEach(h => {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td>${h.slotId}</td><td>${h.vehicleNo}</td><td>${h.entryTime}</td><td>${h.exitTime}</td><td>${h.duration}</td><td>${h.fee}</td>`;
+        table.appendChild(tr);
+      });
+    }
+
+    function downloadHistoryCSV() {
+      const history = JSON.parse(localStorage.getItem("bookingHistory") || "[]");
+      if (history.length === 0) return alert("No history data available.");
+      const rows = [["Slot", "Vehicle No.", "Entry", "Exit", "Duration", "Fee"], ...history.map(h => [h.slotId, h.vehicleNo, h.entryTime, h.exitTime, h.duration, h.fee])];
+      const csvContent = rows.map(e => e.join(",")).join("\n");
+      const blob = new Blob([csvContent], { type: 'text/csv' });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = `parking_history_${new Date().toLocaleDateString().replace(/\//g, "-")}.csv`;
+      link.click();
+    }
+
+    function updateClock() {
+      document.getElementById("liveClock").innerText = new Date().toLocaleString();
+    }
+
+    createSlots();
+    setInterval(updateDurations, 10000);
+    setInterval(updateClock, 1000);
+    updateClock();
+  </script>
+</body>
+</html>
+
+
